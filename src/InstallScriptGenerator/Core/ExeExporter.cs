@@ -48,6 +48,9 @@ public static class ExeExporter
         string tempScript = Path.Combine(Path.GetTempPath(),
             "isg-script-" + Guid.NewGuid().ToString("N") + ".ps1");
         string tempOutput = destination + ".partial";
+        // Build a standalone ZIP first so its central-directory offsets start at zero.
+        string tempZip = Path.Combine(Path.GetTempPath(),
+            "isg-payload-" + Guid.NewGuid().ToString("N") + ".zip");
 
         try
         {
@@ -69,10 +72,11 @@ public static class ExeExporter
             long zipLength = 0;
             if (embedFiles)
             {
-                long zipStart = output.Position;
                 var manifest = new List<BundleManifestEntry>(files.Count);
+                await using var zipped = new FileStream(tempZip, FileMode.CreateNew,
+                    FileAccess.ReadWrite, FileShare.None, 65536, useAsync: true);
                 using (var archive = new ZipArchive(
-                    output, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: Encoding.UTF8))
+                    zipped, ZipArchiveMode.Create, leaveOpen: true, entryNameEncoding: Encoding.UTF8))
                 {
                     for (int i = 0; i < files.Count; i++)
                     {
@@ -104,7 +108,10 @@ public static class ExeExporter
                     await JsonSerializer.SerializeAsync(manifestStream, manifest,
                         cancellationToken: cancellationToken);
                 }
-                zipLength = output.Position - zipStart;
+                await zipped.FlushAsync(cancellationToken);
+                zipLength = zipped.Length;
+                zipped.Seek(0, SeekOrigin.Begin);
+                await zipped.CopyToAsync(output, cancellationToken);
             }
 
             if (embedFiles)
@@ -130,6 +137,7 @@ public static class ExeExporter
         {
             if (File.Exists(tempOutput)) File.Delete(tempOutput);
             if (File.Exists(tempScript)) File.Delete(tempScript);
+            if (File.Exists(tempZip)) File.Delete(tempZip);
         }
     }
 }
