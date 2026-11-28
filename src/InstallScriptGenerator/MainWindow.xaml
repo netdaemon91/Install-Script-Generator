@@ -356,6 +356,24 @@
                 <Button x:Name="CancelButton" Grid.Column="1" Content="Stop"
                         IsEnabled="False" Click="Cancel_Click"/>
               </Grid>
+              <TextBlock x:Name="PresetsTitle" Text="Saved presets"
+                         FontSize="15" FontWeight="SemiBold" Margin="0,15,0,9"/>
+              <TextBox x:Name="PresetNameBox" Text="" Margin="0,0,0,7"
+                       ToolTip="Name for saving the current settings and installer order"/>
+              <ComboBox x:Name="PresetCombo" Margin="0,0,0,8"/>
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="PresetSaveButton" Content="Save" Click="PresetSave_Click"
+                        Padding="5,5" Margin="0,0,5,0"/>
+                <Button x:Name="PresetLoadButton" Grid.Column="1" Content="Load"
+                        Click="PresetLoad_Click" Padding="5,5" Margin="0,0,5,0"/>
+                <Button x:Name="PresetDeleteButton" Grid.Column="2" Content="Delete"
+                        Click="PresetDelete_Click" Padding="5,5"/>
+              </Grid>
             </StackPanel>
           </ScrollViewer>
         </Border>
@@ -421,6 +439,13 @@
             </Grid>
             <TextBlock x:Name="SerialStatusText" Margin="0,8,0,0"
                        FontSize="11" Foreground="{DynamicResource MutedBrush}"/>
+            <TextBlock x:Name="ArgsTitle" Text="Installer arguments"
+                       FontWeight="SemiBold" Margin="0,13,0,6"/>
+            <TextBox x:Name="InstallerArgsBox" IsEnabled="False" MaxLength="2048"
+                     TextChanged="InstallerArgs_Changed"/>
+            <TextBlock x:Name="ArgsHint" Text="e.g. /S or /quiet /norestart (installer-specific)"
+                       Foreground="{DynamicResource MutedBrush}"
+                       TextWrapping="Wrap" Margin="0,6,0,0" FontSize="11"/>
           </StackPanel>
         </Border>
       </Grid>
@@ -442,28 +467,25 @@
                      TextChanged="ResultsSearch_Changed"
                      ToolTip="Filter by filename or path"/>
           </Grid>
-          <Grid DockPanel.Dock="Bottom" Margin="0,10,0,0">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Button x:Name="IncludeAllButton" Content="✓  Select all"
-                    Click="IncludeAll_Click" Padding="10,5" Margin="0,0,7,0"
-                    IsEnabled="False"/>
-            <Button x:Name="IncludeNoneButton" Grid.Column="1" Content="☐  Select none"
-                    Click="IncludeNone_Click" Padding="10,5" IsEnabled="False"/>
-            <TextBlock x:Name="SelectedCountText" Grid.Column="2"
-                       HorizontalAlignment="Right" VerticalAlignment="Center"
-                       Foreground="{DynamicResource AccentBrush}" Margin="10,0"
+          <WrapPanel DockPanel.Dock="Bottom" Margin="0,10,0,0" Orientation="Horizontal">
+            <Button x:Name="IncludeAllButton" Content="✓ Select all"
+                    Click="IncludeAll_Click" Padding="8,5" Margin="0,0,5,5" IsEnabled="False"/>
+            <Button x:Name="IncludeNoneButton" Content="☐ Select none"
+                    Click="IncludeNone_Click" Padding="8,5" Margin="0,0,5,5" IsEnabled="False"/>
+            <Button x:Name="MoveUpButton" Content="↑ Up"
+                    Click="MoveUp_Click" Padding="8,5" Margin="0,0,5,5" IsEnabled="False"/>
+            <Button x:Name="MoveDownButton" Content="↓ Down"
+                    Click="MoveDown_Click" Padding="8,5" Margin="0,0,5,5" IsEnabled="False"/>
+            <Button x:Name="OpenFolderButton" Content="Open folder"
+                    Click="OpenFolder_Click" Padding="8,5" Margin="0,0,5,5" IsEnabled="False"/>
+            <TextBlock x:Name="SelectedCountText" VerticalAlignment="Center"
+                       Foreground="{DynamicResource AccentBrush}" Margin="9,0,0,5"
                        Text="0 selected"/>
-            <Button x:Name="OpenFolderButton" Grid.Column="3" Content="Open folder"
-                    Click="OpenFolder_Click" Padding="10,5" IsEnabled="False"/>
-          </Grid>
+          </WrapPanel>
           <DataGrid x:Name="FilesGrid" AutoGenerateColumns="False"
                     SelectionMode="Single" SelectionChanged="FilesGrid_SelectionChanged"
                     IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                    CanUserSortColumns="False"
                     HeadersVisibility="Column" GridLinesVisibility="None"
                     RowHeight="33" ColumnHeaderHeight="38"
                     EnableRowVirtualization="True" EnableColumnVirtualization="True"
@@ -533,6 +555,7 @@
               <ComboBoxItem Content="Command (.cmd)"/>
               <ComboBoxItem Content="PowerShell (.ps1)"/>
               <ComboBoxItem Content="EXE launcher (.exe)"/>
+              <ComboBoxItem Content="All-in-one EXE bundle (.exe)"/>
             </ComboBox>
             <CheckBox x:Name="FullPathCheckBox" Content="Use absolute file paths"
                       Checked="Settings_Changed" Unchecked="Settings_Changed"/>
@@ -548,7 +571,12 @@
                      TextChanged="Settings_Changed" Margin="0,0,0,10"/>
             <CheckBox x:Name="UseSerialsCheckBox"
                       Content="Copy product keys before installers" IsChecked="True"
-                      Checked="Settings_Changed" Unchecked="Settings_Changed" Margin="0,0,0,14"/>
+                      Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+            <CheckBox x:Name="DiagnosticsCheckBox" Content="Write diagnostic log"
+                      IsChecked="True" Checked="Settings_Changed" Unchecked="Settings_Changed"/>
+            <CheckBox x:Name="StopOnErrorCheckBox" Content="Stop on installer failure"
+                      Checked="Settings_Changed" Unchecked="Settings_Changed"
+                      Margin="0,0,0,14"/>
             <Button x:Name="ExportButton" Content="Generate script / EXE"
                     Style="{StaticResource PrimaryButton}" IsEnabled="False"
                     Click="Export_Click" MinHeight="46"/>
