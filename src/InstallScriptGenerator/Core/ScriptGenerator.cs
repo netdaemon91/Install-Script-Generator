@@ -12,7 +12,9 @@ public static class ScriptGenerator
         ScriptOptions options, string outputPath)
     {
         var buffer = new StringBuilder();
-        foreach (var line in GenerateLines(files, options, outputPath, MaxPreviewItems, true))
+        foreach (var line in GenerateLines(files, options, outputPath, MaxPreviewItems, true,
+                     launcherRoot: options.Format is ExportFormat.LauncherExe or ExportFormat.BundleExe,
+                     embeddedPayload: options.Format == ExportFormat.BundleExe))
             buffer.AppendLine(line);
         return buffer.ToString();
     }
