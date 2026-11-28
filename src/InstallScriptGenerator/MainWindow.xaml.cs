@@ -517,7 +517,7 @@ public partial class MainWindow : Window
             {
                 ExportFormat.Command => 2,
                 ExportFormat.PowerShell => 3,
-                ExportFormat.LauncherExe => 4,
+                ExportFormat.LauncherExe or ExportFormat.BundleExe => 4,
                 _ => 1
             },
             DefaultExt = ext,
