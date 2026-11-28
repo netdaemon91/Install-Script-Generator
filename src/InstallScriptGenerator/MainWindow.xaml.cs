@@ -13,6 +13,11 @@ public partial class MainWindow : Window
 {
     private readonly ScanService _scanner = new();
     private SerialStore? _serialStore;
+    private PresetStore? _presetStore;
+    private InstallerPreset? _pendingPreset;
+    private bool _applyingPreset;
+    private bool _loadingArguments;
+    private InstallerFile? _editingFile;
     private string? _serialFile;
     private bool _serialDirty;
     private bool _loadingSerial;
@@ -36,7 +41,14 @@ public partial class MainWindow : Window
             MessageBox.Show(this, ex.Message, "Serial data",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+        try { _presetStore = new PresetStore(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Preset data",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
         _ready = true;
+        RefreshPresets();
         ApplyLanguage();
         SelectSerial(null);
         ApplyTheme();
@@ -80,15 +92,29 @@ public partial class MainWindow : Window
             "Script preview (first 60 files)");
         FormatLabel.Text = T("Exportformat", "Export as");
         ExportButton.Content = T("Skript / EXE erstellen", "Generate script / EXE");
-        FilesGrid.Columns[0].Header = T("Datei", "File");
-        FilesGrid.Columns[1].Header = T("Typ", "Type");
-        FilesGrid.Columns[2].Header = T("Relativer Pfad", "Relative path");
+        FilesGrid.Columns[1].Header = T("Datei", "File");
+        FilesGrid.Columns[2].Header = T("Typ", "Type");
+        FilesGrid.Columns[3].Header = T("Größe", "Size");
+        FilesGrid.Columns[4].Header = T("Relativer Pfad", "Relative path");
         SerialTitle.Text = T("Seriennummer / Produktschlüssel", "Serial / product key");
         UseSerialsCheckBox.Content = T("Schlüssel vor Installerstart kopieren",
             "Copy serials before launching installers");
         CopySerialButton.Content = T("Kopieren", "Copy");
         SaveSerialButton.Content = T("Speichern", "Save");
         RemoveSerialButton.Content = T("Entfernen", "Remove");
+        ArgsTitle.Text = T("Installationsparameter", "Installer arguments");
+        ArgsHint.Text = T("Z. B. /S oder /quiet – abhängig vom Installer.",
+            "e.g. /S or /quiet – installer-specific.");
+        PresetsTitle.Text = T("Gespeicherte Profile", "Saved presets");
+        PresetNameBox.ToolTip = T("Name des Profils (Einstellungen, Reihenfolge, Parameter)",
+            "Preset name (settings, ordering, arguments)");
+        PresetSaveButton.Content = T("Speichern", "Save");
+        PresetLoadButton.Content = T("Laden", "Load");
+        PresetDeleteButton.Content = T("Löschen", "Delete");
+        MoveUpButton.Content = T("↑ Hoch", "↑ Up");
+        MoveDownButton.Content = T("↓ Runter", "↓ Down");
+        DiagnosticsCheckBox.Content = T("Installationsprotokoll schreiben", "Write diagnostic log");
+        StopOnErrorCheckBox.Content = T("Bei Installationsfehler abbrechen", "Stop on installer failure");
         StatsTitle.Text = T("◉  Statistiken", "◉  Statistics");
         StatFilesLabel.Text = T("Gefundene Dateien", "Files found");
         StatFoldersLabel.Text = T("Ordner", "Folders");
@@ -110,11 +136,16 @@ public partial class MainWindow : Window
 
     private void ApplyPathsHint()
     {
-        PathsHintText.Text = FullPathCheckBox.IsChecked == true
-            ? T("An: vollständige Originalpfade verwenden.",
-                "On: use full original paths for all installers.")
-            : T("Aus: Installer müssen direkt neben dem Skript liegen.",
-                "Off: installers must be beside the generated script.");
+        bool isBundle = FormatCombo.SelectedIndex == 4;
+        FullPathCheckBox.IsEnabled = !isBundle;
+        PathsHintText.Text = isBundle
+            ? T("All-in-One: Installer werden eingebettet und temporär extrahiert.",
+                "All-in-one: installers are embedded and extracted to a temporary folder.")
+            : FullPathCheckBox.IsChecked == true
+                ? T("An: vollständige Originalpfade verwenden.",
+                    "On: use full original paths for all installers.")
+                : T("Aus: Installer müssen direkt neben dem Skript liegen.",
+                    "Off: installers must be beside the generated script.");
     }
 
     private void Theme_Click(object sender, RoutedEventArgs e)
@@ -184,6 +215,7 @@ public partial class MainWindow : Window
             1 => ExportFormat.Command,
             2 => ExportFormat.PowerShell,
             3 => ExportFormat.LauncherExe,
+            4 => ExportFormat.BundleExe,
             _ => ExportFormat.Batch
         },
         UseAbsolutePaths: FullPathCheckBox.IsChecked == true,
@@ -191,13 +223,15 @@ public partial class MainWindow : Window
         ShowCompletionDialog: CompletionCheckBox.IsChecked == true,
         CompletionMessage: CompletionTextBox.Text,
         IncludeSerials: UseSerialsCheckBox.IsChecked == true,
-        Serials: _serialStore?.Snapshot());
+        Serials: _serialStore?.Snapshot(),
+        EnableDiagnostics: DiagnosticsCheckBox.IsChecked == true,
+        StopOnError: StopOnErrorCheckBox.IsChecked == true);
 
     private string DefaultOutputPath()
     {
         string suffix = FormatCombo.SelectedIndex switch
         {
-            1 => ".cmd", 2 => ".ps1", 3 => ".exe", _ => ".bat"
+            1 => ".cmd", 2 => ".ps1", 3 or 4 => ".exe", _ => ".bat"
         };
         var folder = Directory.Exists(FolderTextBox.Text)
             ? FolderTextBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
@@ -209,7 +243,7 @@ public partial class MainWindow : Window
 
     private void Settings_Changed(object sender, RoutedEventArgs e)
     {
-        if (!_ready) return;
+        if (!_ready || _applyingPreset) return;
         if (sender == RecursiveCheckBox || sender == CustomTextBox ||
             sender == ExeCheckBox || sender == MsiCheckBox ||
             sender == BatCheckBox || sender == CmdCheckBox ||
@@ -220,7 +254,7 @@ public partial class MainWindow : Window
             InvalidateScan();
             return;
         }
-        if (sender == FullPathCheckBox) ApplyPathsHint();
+        if (sender == FullPathCheckBox || sender == FormatCombo) ApplyPathsHint();
         UpdatePreview();
     }
 
@@ -281,6 +315,7 @@ public partial class MainWindow : Window
         IncludeNoneButton.IsEnabled = count > 0;
         OpenFolderButton.IsEnabled = Directory.Exists(FolderTextBox.Text);
         ExportButton.IsEnabled = count > 0 && _scanCancellation is null;
+        UpdateOrderButtons();
         UpdatePreview();
     }
 
@@ -397,6 +432,8 @@ public partial class MainWindow : Window
             _files = await _scanner.ScanAsync(
                 FolderTextBox.Text, selected, RecursiveCheckBox.IsChecked == true,
                 progress, token);
+            if (_pendingPreset is not null)
+                _files = PresetStore.ApplyFiles(_files, _pendingPreset);
             stopwatch.Stop();
             _lastScanDuration = stopwatch.Elapsed;
             FilesGrid.ItemsSource = _files;
@@ -505,14 +542,15 @@ public partial class MainWindow : Window
         {
             ".cmd" => ExportFormat.Command,
             ".ps1" => ExportFormat.PowerShell,
-            ".exe" => ExportFormat.LauncherExe,
+            ".exe" => options.Format == ExportFormat.BundleExe
+                ? ExportFormat.BundleExe : ExportFormat.LauncherExe,
             ".bat" => ExportFormat.Batch,
             _ => options.Format
         };
         options = options with { Format = chosenFormat };
 
         // Portable mode requires every installer beside the exported script/EXE.
-        if (!options.UseAbsolutePaths)
+        if (!options.UseAbsolutePaths && options.Format != ExportFormat.BundleExe)
         {
             var collisions = includedFiles.GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
                 .FirstOrDefault(group => group.Count() > 1);
@@ -549,16 +587,26 @@ public partial class MainWindow : Window
 
         PreviewTextBox.Text = ScriptGenerator.Preview(includedFiles, options, dialog.FileName);
         ExportButton.IsEnabled = false;
-        StatusText.Text = options.Format == ExportFormat.LauncherExe
-            ? T("EXE-Launcher wird erstellt...", "Creating standalone EXE launcher...")
-            : T("Skript wird geschrieben...", "Writing script...");
+        StatusText.Text = options.Format switch
+        {
+            ExportFormat.BundleExe => T("All-in-One-EXE wird erstellt...",
+                "Creating all-in-one EXE bundle..."),
+            ExportFormat.LauncherExe => T("EXE-Launcher wird erstellt...",
+                "Creating standalone EXE launcher..."),
+            _ => T("Skript wird geschrieben...", "Writing script...")
+        };
         try
         {
             var exportOptions = options;
-            if (options.Format == ExportFormat.LauncherExe)
+            if (options.Format is ExportFormat.LauncherExe or ExportFormat.BundleExe)
             {
                 var template = Path.Combine(AppContext.BaseDirectory, "LauncherTemplate.exe");
-                await ExeExporter.WriteAsync(template, dialog.FileName, includedFiles, exportOptions);
+                if (options.Format == ExportFormat.BundleExe)
+                    await ExeExporter.WriteBundleAsync(template, dialog.FileName,
+                        includedFiles, exportOptions);
+                else
+                    await ExeExporter.WriteAsync(template, dialog.FileName,
+                        includedFiles, exportOptions);
             }
             else
                 await ScriptGenerator.WriteAsync(dialog.FileName, includedFiles, exportOptions);
@@ -584,6 +632,7 @@ public partial class MainWindow : Window
         if (!_ready) return;
         if (!SaveSerial()) return;
         SelectSerial((FilesGrid.SelectedItem as InstallerFile)?.FullPath);
+        UpdateOrderButtons();
     }
 
     private void SelectSerial(string? path)
@@ -599,6 +648,15 @@ public partial class MainWindow : Window
             SaveSerialButton.IsEnabled = active;
             RemoveSerialButton.IsEnabled = active;
             SerialTextBox.Text = active ? _serialStore!.Get(path!) : "";
+            _editingFile = _files.FirstOrDefault(file =>
+                string.Equals(file.FullPath, path, StringComparison.OrdinalIgnoreCase));
+            _loadingArguments = true;
+            try
+            {
+                InstallerArgsBox.IsEnabled = _editingFile is not null;
+                InstallerArgsBox.Text = _editingFile?.Arguments ?? "";
+            }
+            finally { _loadingArguments = false; }
             SerialFileLabel.Text = path is null
                 ? T("Datei aus der Liste auswählen", "Select a file in the list")
                 : Path.GetFileName(path);
@@ -658,6 +716,163 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(this, ex.Message, Title,
                 MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+
+    private void InstallerArgs_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready || _loadingArguments || _editingFile is null) return;
+        _editingFile.Arguments = InstallerArgsBox.Text;
+        UpdatePreview();
+    }
+
+    private void UpdateOrderButtons()
+    {
+        if (!_ready) return;
+        var file = FilesGrid.SelectedItem as InstallerFile;
+        int index = file is null ? -1 : _files.ToList().IndexOf(file);
+        MoveUpButton.IsEnabled = index > 0;
+        MoveDownButton.IsEnabled = index >= 0 && index < _files.Count - 1;
+    }
+
+    private void MoveUp_Click(object sender, RoutedEventArgs e) => MoveSelected(-1);
+    private void MoveDown_Click(object sender, RoutedEventArgs e) => MoveSelected(1);
+
+    private void MoveSelected(int offset)
+    {
+        var chosen = FilesGrid.SelectedItem as InstallerFile;
+        if (chosen is null || !SaveSerial()) return;
+        var list = _files.ToList();
+        int index = list.IndexOf(chosen), next = index + offset;
+        if (index < 0 || next < 0 || next >= list.Count) return;
+        (list[index], list[next]) = (list[next], list[index]);
+        _files = list;
+        FilesGrid.ItemsSource = null;
+        FilesGrid.ItemsSource = _files;
+        ApplyResultsSearch();
+        FilesGrid.SelectedItem = chosen;
+        FilesGrid.ScrollIntoView(chosen);
+        RefreshSelectionSummary();
+    }
+
+    private void RefreshPresets(string? selectName = null)
+    {
+        if (!_ready) return;
+        PresetCombo.ItemsSource = _presetStore?.Names() ?? [];
+        if (selectName is not null)
+            PresetCombo.SelectedItem = selectName;
+    }
+
+    private string RequestedPresetName() =>
+        !string.IsNullOrWhiteSpace(PresetNameBox.Text)
+            ? PresetNameBox.Text.Trim()
+            : PresetCombo.SelectedItem as string ?? "";
+
+    private void PresetSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (_presetStore is null || !SaveSerial()) return;
+        string name = RequestedPresetName();
+        if (name.Length == 0)
+        {
+            MessageBox.Show(this, T("Bitte einen Profilnamen eingeben.",
+                "Enter a preset name."), Title);
+            return;
+        }
+        if (_presetStore.Get(name) is not null &&
+            MessageBox.Show(this, T("Profil überschreiben?", "Overwrite existing preset?"),
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        try
+        {
+            var preset = new InstallerPreset(
+                name, FolderTextBox.Text, ProjectTextBox.Text,
+                SelectedExtensions().ToArray(), RecursiveCheckBox.IsChecked == true,
+                SelectedOptions().Format, FullPathCheckBox.IsChecked == true,
+                ProgressCheckBox.IsChecked == true, CompletionCheckBox.IsChecked == true,
+                CompletionTextBox.Text, UseSerialsCheckBox.IsChecked == true,
+                DiagnosticsCheckBox.IsChecked == true, StopOnErrorCheckBox.IsChecked == true,
+                _files.Select(item =>
+                    new PresetEntry(item.RelativePath, item.IsIncluded, item.Arguments)).ToList());
+            _presetStore.Save(preset);
+            RefreshPresets(name);
+            StatusText.Text = T("Profil gespeichert: ", "Preset saved: ") + name;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void PresetLoad_Click(object sender, RoutedEventArgs e)
+    {
+        if (_presetStore is null) return;
+        string name = PresetCombo.SelectedItem as string ?? RequestedPresetName();
+        var preset = _presetStore.Get(name);
+        if (preset is null)
+        {
+            MessageBox.Show(this, T("Profil nicht gefunden.", "Preset not found."), Title);
+            return;
+        }
+        if (_scanCancellation is not null)
+        {
+            MessageBox.Show(this, T("Bitte laufende Suche zuerst beenden.",
+                "Stop the running scan before loading a preset."), Title);
+            return;
+        }
+        if (!SaveSerial()) return;
+        _applyingPreset = true;
+        try
+        {
+            FolderTextBox.Text = preset.SourceFolder;
+            ProjectTextBox.Text = preset.Title;
+            RecursiveCheckBox.IsChecked = preset.Recursive;
+            string[] known = [".exe", ".msi", ".bat", ".cmd", ".ps1", ".au3", ".reg", ".vbs"];
+            CheckBox[] boxes = [ExeCheckBox, MsiCheckBox, BatCheckBox,
+                CmdCheckBox, Ps1CheckBox, Au3CheckBox, RegCheckBox, VbsCheckBox];
+            for (int i = 0; i < boxes.Length; i++)
+                boxes[i].IsChecked = preset.Extensions.Contains(known[i],
+                    StringComparer.OrdinalIgnoreCase);
+            var custom = preset.Extensions.Where(x =>
+                !known.Contains(x, StringComparer.OrdinalIgnoreCase)).ToArray();
+            CustomCheckBox.IsChecked = custom.Length != 0;
+            CustomTextBox.Text = string.Join(", ", custom);
+            FormatCombo.SelectedIndex = (int)preset.Format;
+            FullPathCheckBox.IsChecked = preset.FullPaths;
+            ProgressCheckBox.IsChecked = preset.ProgressLines;
+            CompletionCheckBox.IsChecked = preset.CompletionDialog;
+            CompletionTextBox.Text = preset.CompletionText;
+            UseSerialsCheckBox.IsChecked = preset.IncludeSerials;
+            DiagnosticsCheckBox.IsChecked = preset.Diagnostics;
+            StopOnErrorCheckBox.IsChecked = preset.StopOnError;
+            PresetNameBox.Text = preset.Name;
+            _pendingPreset = preset;
+        }
+        finally { _applyingPreset = false; }
+        InvalidateScan();
+        ApplyPathsHint();
+        StatusText.Text = T("Profil geladen. Suche starten, um Dateiliste und Reihenfolge zu laden.",
+            "Preset loaded. Run a scan to restore the file list and order.");
+    }
+
+    private void PresetDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_presetStore is null) return;
+        string name = PresetCombo.SelectedItem as string ?? RequestedPresetName();
+        if (_presetStore.Get(name) is null) return;
+        if (MessageBox.Show(this, T("Profil wirklich löschen?", "Delete this preset?"),
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+        try
+        {
+            _presetStore.Delete(name);
+            if (_pendingPreset?.Name == name) _pendingPreset = null;
+            RefreshPresets();
+            PresetNameBox.Clear();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
