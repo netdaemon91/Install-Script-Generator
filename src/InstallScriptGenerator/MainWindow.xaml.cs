@@ -103,8 +103,8 @@ public partial class MainWindow : Window
         SaveSerialButton.Content = T("Speichern", "Save");
         RemoveSerialButton.Content = T("Entfernen", "Remove");
         ArgsTitle.Text = T("Installationsparameter", "Installer arguments");
-        ArgsHint.Text = T("Z. B. /S oder /quiet – abhängig vom Installer.",
-            "e.g. /S or /quiet – installer-specific.");
+        ArgsHint.Text = T("Beispiel: /S oder /quiet. Parameter werden unverändert übergeben.",
+            "Example: /S or /quiet. Arguments are passed as entered.");
         PresetsTitle.Text = T("Gespeicherte Profile", "Saved presets");
         PresetNameBox.ToolTip = T("Name des Profils (Einstellungen, Reihenfolge, Parameter)",
             "Preset name (settings, ordering, arguments)");
@@ -114,7 +114,11 @@ public partial class MainWindow : Window
         MoveUpButton.Content = T("↑ Hoch", "↑ Up");
         MoveDownButton.Content = T("↓ Runter", "↓ Down");
         DiagnosticsCheckBox.Content = T("Installationsprotokoll schreiben", "Write diagnostic log");
+        DiagnosticsCheckBox.ToolTip = T("Protokoll: isg-install.log neben dem Skript bzw. der EXE.",
+            "Log: isg-install.log beside the generated script or EXE.");
         StopOnErrorCheckBox.Content = T("Bei Installationsfehler abbrechen", "Stop on installer failure");
+        ((ComboBoxItem)FormatCombo.Items[3]).Content = T("EXE-Launcher (.exe)", "EXE launcher (.exe)");
+        ((ComboBoxItem)FormatCombo.Items[4]).Content = T("All-in-One-EXE (.exe)", "All-in-one EXE bundle (.exe)");
         StatsTitle.Text = T("◉  Statistiken", "◉  Statistics");
         StatFilesLabel.Text = T("Gefundene Dateien", "Files found");
         StatFoldersLabel.Text = T("Ordner", "Folders");
@@ -548,6 +552,22 @@ public partial class MainWindow : Window
             _ => options.Format
         };
         options = options with { Format = chosenFormat };
+        if (options.Format == ExportFormat.BundleExe)
+        {
+            long bytes = includedFiles.Sum(f => f.SizeBytes);
+            string estimate = bytes < 1024L * 1024 * 1024
+                ? (bytes / (1024d * 1024)).ToString("0.#") + " MB"
+                : (bytes / (1024d * 1024 * 1024)).ToString("0.##") + " GB";
+            var answer = MessageBox.Show(this,
+                T("Die ausgewählten Installer werden in die EXE eingebettet (Quelldaten ca. " +
+                  estimate + "). Beim Erstellen und Ausführen wird zusätzlicher temporärer " +
+                  "Speicher benötigt. Die Dateien werden später temporär entpackt. Fortfahren?",
+                  "The selected installers will be embedded into the EXE (source data ~" +
+                  estimate + "). Building and running it requires extra temporary disk " +
+                  "space. Contents will be extracted during execution. Continue?"),
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (answer != MessageBoxResult.Yes) return;
+        }
 
         // Portable mode requires every installer beside the exported script/EXE.
         if (!options.UseAbsolutePaths && options.Format != ExportFormat.BundleExe)
