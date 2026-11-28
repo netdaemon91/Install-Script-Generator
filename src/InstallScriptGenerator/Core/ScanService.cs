@@ -21,6 +21,8 @@ public sealed class InstallerFile : INotifyPropertyChanged
     public string Name => Path.GetFileName(FullPath);
     public string Extension => Path.GetExtension(FullPath).ToUpperInvariant();
     public long SizeBytes { get; }
+    /// <summary>Raw, user-supplied command-line argument string for this installer.</summary>
+    public string Arguments { get; set; } = string.Empty;
 
     public string SizeLabel => SizeBytes switch
     {

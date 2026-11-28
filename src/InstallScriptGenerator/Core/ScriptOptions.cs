@@ -5,7 +5,8 @@ public enum ExportFormat
     Batch,
     Command,
     PowerShell,
-    LauncherExe
+    LauncherExe,
+    BundleExe
 }
 
 public sealed record ScriptOptions(
@@ -16,4 +17,6 @@ public sealed record ScriptOptions(
     bool ShowCompletionDialog,
     string CompletionMessage,
     bool IncludeSerials = false,
-    IReadOnlyDictionary<string, string>? Serials = null);
+    IReadOnlyDictionary<string, string>? Serials = null,
+    bool EnableDiagnostics = true,
+    bool StopOnError = false);
