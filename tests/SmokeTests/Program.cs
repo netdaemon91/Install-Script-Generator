@@ -73,6 +73,39 @@ try
            "Selected-only export must omit excluded installers.");
     selection[0].IsIncluded = true;
 
+    // Per-installer arguments and stop-on-error diagnostics must survive generation.
+    var switchFile = found.First(item => item.Extension == ".MSI");
+    switchFile.Arguments = "/qn /L*v \"test-install.log\"";
+    var diagnosticOptions = batOptions with { EnableDiagnostics = true, StopOnError = true };
+    string argsOutput = Path.Combine(root, "with-arguments.bat");
+    await ScriptGenerator.WriteAsync(argsOutput, [switchFile], diagnosticOptions);
+    var argsScript = await File.ReadAllTextAsync(argsOutput);
+    Assert(argsScript.Contains("/qn /L*v \"test-install.log\""),
+        "MSI switches must appear in generated batch script.");
+    Assert(argsScript.Contains("ISG_LOG") && argsScript.Contains("exit /b %ISG_RC%"),
+        "Diagnostic logging and strict return code handling are missing.");
+    switchFile.Arguments = "";
+
+    // Profiles must preserve order, include state and parameters but never product keys.
+    string presetPath = Path.Combine(root, "presets.json");
+    var presetStore = new PresetStore(presetPath);
+    var chosen = found.Take(2).Reverse().ToList();
+    var preset = new InstallerPreset(
+        "Testing", root, "Installer", [".exe"], true,
+        ExportFormat.BundleExe, false, true, false, "", true, true, true,
+        [new PresetEntry(chosen[0].RelativePath, true, "/S"),
+         new PresetEntry(chosen[1].RelativePath, false, "")]);
+    presetStore.Save(preset);
+    var reloaded = new PresetStore(presetPath).Get("Testing");
+    Assert(reloaded is not null && reloaded.Format == ExportFormat.BundleExe,
+        "Saved preset could not be reloaded.");
+    var reordered = PresetStore.ApplyFiles(chosen.AsEnumerable().Reverse().ToList(), reloaded!);
+    Assert(reordered[0].RelativePath == chosen[0].RelativePath &&
+           reordered[0].Arguments == "/S" && !reordered[1].IsIncluded,
+        "Preset did not restore installer order, switches or include status.");
+    Assert(!File.ReadAllText(presetPath).Contains("ABCD-%!"),
+        "Product keys must not be written to preset JSON.");
+
     string psOutput = Path.Combine(root, "output.ps1");
     var psOptions = batOptions with { Format = ExportFormat.PowerShell };
     await ScriptGenerator.WriteAsync(psOutput, found, psOptions);
@@ -145,6 +178,45 @@ try
         Assert(process.ExitCode == 0, "Generated EXE returned non-zero exit code.");
         Assert(File.Exists(marker) && File.ReadAllText(marker).Contains("OK"),
             "Generated EXE did not execute the embedded script.");
+
+        // All-in-one mode must run without the original installer files.
+        string firstDirectory = Path.Combine(root, "bundle-a");
+        string secondDirectory = Path.Combine(root, "bundle-b");
+        Directory.CreateDirectory(firstDirectory);
+        Directory.CreateDirectory(secondDirectory);
+        string a = Path.Combine(firstDirectory, "Setup.ps1");
+        string b = Path.Combine(secondDirectory, "Setup.ps1");
+        string scriptBody = "param([string]$OutFile)\n" +
+            "Set-Content -LiteralPath (Join-Path $env:ISG_LAUNCH_DIR $OutFile) -Value 'OK'";
+        File.WriteAllText(a, scriptBody);
+        File.WriteAllText(b, scriptBody);
+        var bundleFiles = new[]
+        {
+            new InstallerFile(a, "bundle-a/Setup.ps1") { Arguments = "-OutFile bundle-one.txt" },
+            new InstallerFile(b, "bundle-b/Setup.ps1") { Arguments = "-OutFile bundle-two.txt" }
+        };
+        string bundleExe = Path.Combine(root, "bundle-test.exe");
+        await ExeExporter.WriteBundleAsync(launcherTemplate, bundleExe, bundleFiles,
+            psOptions with { Format = ExportFormat.BundleExe,
+                UseAbsolutePaths = false, IncludeSerials = false,
+                EnableDiagnostics = true, StopOnError = true });
+        Assert(new FileInfo(bundleExe).Length > new FileInfo(launcherTemplate).Length,
+            "All-in-one EXE did not embed payloads.");
+        File.Delete(a);
+        File.Delete(b);
+        using var bundled = System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo(bundleExe)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = root
+            }) ?? throw new InvalidOperationException("Cannot launch all-in-one EXE.");
+        await bundled.WaitForExitAsync();
+        Assert(bundled.ExitCode == 0, "Bundled installer returned an error.");
+        Assert(File.Exists(Path.Combine(root, "bundle-one.txt")) &&
+               File.Exists(Path.Combine(root, "bundle-two.txt")),
+            "All-in-one EXE did not execute both embedded installers.");
+        Assert(File.ReadAllText(Path.Combine(root, "isg-install.log")).Contains("Setup.ps1"),
+            "Bundle diagnostics did not log execution.");
     }
 
     var custom = ScanService.ParseExtensions([".zip"]);
@@ -154,7 +226,7 @@ try
            .Contains("SKIPPED unsupported file type"),
            "Unknown custom file types must be skipped with a warning.");
 
-    Console.WriteLine("Smoke tests passed: 4003 matches, recursive/non-recursive, BAT/PS1, custom types, capped preview.");
+    Console.WriteLine("Smoke tests passed: scan, ordering, arguments, profiles, logs, BAT/PS1, normal and bundled EXE.");
 }
 finally
 {
