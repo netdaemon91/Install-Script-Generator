@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LauncherTemplate</AssemblyName>
-    <Version>2.0.0-alpha.3</Version>
+    <Version>2.0.0-alpha.7</Version>
     <ApplicationIcon>../../src/InstallScriptGenerator/Assets/isg.ico</ApplicationIcon>
   </PropertyGroup>
 </Project>
