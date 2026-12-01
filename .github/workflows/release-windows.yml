@@ -1,0 +1,133 @@
+name: Windows release build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check release version
+        id: version
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content 'src/InstallScriptGenerator/InstallScriptGenerator.csproj' -Raw)
+          $version = $project.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish self-contained EXE launcher template
+        run: dotnet publish tools/InstallerLauncher/InstallerLauncher.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true --output src/InstallScriptGenerator/Assets
+      - name: Restore
+        run: dotnet restore src/InstallScriptGenerator/InstallScriptGenerator.csproj
+      - name: Build
+        run: dotnet build src/InstallScriptGenerator/InstallScriptGenerator.csproj --configuration Release --no-restore
+      - name: Smoke tests
+        run: dotnet run --project tests/SmokeTests/SmokeTests.csproj --configuration Release
+        env:
+          ISG_LAUNCHER_TEMPLATE: src/InstallScriptGenerator/Assets/LauncherTemplate.exe
+      - name: Publish standalone executable
+        run: dotnet publish src/InstallScriptGenerator/InstallScriptGenerator.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts/InstallScriptGenerator
+      - name: Package release files
+        shell: pwsh
+        run: |
+          $null = New-Item -ItemType Directory release
+          $files = @('InstallScriptGenerator.exe', 'LauncherTemplate.exe')
+          $inputFiles = @($files | ForEach-Object { "artifacts/InstallScriptGenerator/$_" }) + @('LICENSE', 'README.md')
+          $zip = 'release/InstallScriptGenerator-${{ steps.version.outputs.value }}-win-x64.zip'
+          Compress-Archive -LiteralPath $inputFiles -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath unpacked
+          foreach ($file in $files) {
+            if ((Get-FileHash "artifacts/InstallScriptGenerator/$file").Hash -ne (Get-FileHash "unpacked/$file").Hash) {
+              throw "Packaged file differs: $file"
+            }
+          }
+      - name: Verify packaged application starts
+        shell: pwsh
+        run: |
+          $smoke = 'unpacked/InstallScriptGenerator.exe'
+          $file = Get-Item -LiteralPath $smoke
+          $version = $file.VersionInfo.ProductVersion -split '\+', 2
+          if ($version[0] -ne '${{ steps.version.outputs.value }}') {
+            throw "Unexpected executable version $($file.VersionInfo.ProductVersion)"
+          }
+          $app = Start-Process $file.FullName -WorkingDirectory $file.DirectoryName -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "Application exited during startup (code $($app.ExitCode))" }
+            } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+            if ($app.MainWindowHandle -eq 0) { throw 'Application window did not appear' }
+          } finally {
+            if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          }
+      - name: Create checksums and verify release files
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem release -Filter '*.zip' -File)
+          if ($packages.Count -ne 1) { throw 'Unexpected release package count' }
+          $checksums = foreach ($package in $packages) {
+            $hash = (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($package.Name)"
+          }
+          $checksums | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - name: Publish new GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(Get-ChildItem release -File | Select-Object -ExpandProperty FullName)
+          $notes = @'
+          Portable Windows x64 preview for Windows 10 and 11. Extract the ZIP and open InstallScriptGenerator.exe. Keep LauncherTemplate.exe alongside it for EXE exports. The .NET runtime is included.
+          
+          Alpha 7 includes installer ordering, per-installer options, presets, diagnostic logging and all-in-one EXE bundles. Review generated commands before running them. Use sample installers for initial testing.
+          
+          SHA256SUMS.txt contains the package checksum.
+          '@
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $notes | Set-Content $notesFile -Encoding utf8
+          $options = @()
+          if ($env:GITHUB_REF_NAME.Contains('-')) { $options += '--prerelease' }
+
+          if ($env:GITHUB_REF_NAME -ne 'v2.0.0-alpha.7') {
+            $notesFile = $null
+            $options += '--generate-notes'
+          } else {
+            $options += @('--notes-file', $notesFile)
+          }
+          gh release create $env:GITHUB_REF_NAME @assets --verify-tag --draft --title "Install Script Generator $env:GITHUB_REF_NAME" @options
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create and upload the release draft' }
+
+          $uploaded = gh release view $env:GITHUB_REF_NAME --json isDraft,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $uploaded.isDraft -or $uploaded.assets.Count -ne $assets.Count) {
+            throw 'Release draft assets could not be verified'
+          }
+          foreach ($asset in $assets) {
+            $file = Get-Item -LiteralPath $asset
+            $match = @($uploaded.assets | Where-Object { $_.name -ceq $file.Name -and $_.size -eq $file.Length })
+            if ($match.Count -ne 1) { throw "Uploaded asset does not match $($file.Name)" }
+          }
+
+          gh release edit $env:GITHUB_REF_NAME --draft=false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified release draft' }
