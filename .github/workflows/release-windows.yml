@@ -5,12 +5,13 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths: ['.github/workflows/release-windows.yml']
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-release
+  group: windows-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -98,24 +99,12 @@ jobs:
           }
           $checksums | Set-Content release/SHA256SUMS.txt -Encoding ascii
       - name: Publish new GitHub release
-        if: >-
-          github.ref_type == 'tag' ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-           github.event.head_commit.message == 'Publish verified Windows release v2.0.0-alpha.7')
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'v${{ steps.version.outputs.value }}'
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $target = @('--verify-tag')
-          } else {
-            if ($tag -cne 'v2.0.0-alpha.7') { throw 'Unexpected first release version' }
-            $tagRefs = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
-            if ($LASTEXITCODE -ne 0) { throw 'Could not list existing tags' }
-            if ($tagRefs -contains "refs/tags/$tag") { throw "Tag $tag already exists" }
-            $target = @('--target', $env:GITHUB_SHA)
-          }
+          $tag = $env:GITHUB_REF_NAME
           $existing = @(gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
           if ($LASTEXITCODE -ne 0) { throw 'Could not list existing releases' }
           if ($existing -contains $tag) { throw "Release $tag already exists" }
@@ -137,7 +126,7 @@ jobs:
           } else {
             $options += @('--notes-file', $notesFile)
           }
-          gh release create $tag @assets @target --draft --title "Install Script Generator $tag" @options
+          gh release create $tag @assets --verify-tag --draft --title "Install Script Generator $tag" @options
           if ($LASTEXITCODE -ne 0) { throw 'Could not create and upload the release draft' }
 
           $uploaded = gh release view $tag --json isDraft,assets | ConvertFrom-Json
@@ -146,7 +135,11 @@ jobs:
           }
           foreach ($asset in $assets) {
             $file = Get-Item -LiteralPath $asset
-            $match = @($uploaded.assets | Where-Object { $_.name -ceq $file.Name -and $_.size -eq $file.Length })
+            $digest = 'sha256:' + (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $match = @($uploaded.assets | Where-Object {
+              $_.name -ceq $file.Name -and $_.size -eq $file.Length -and
+              $_.state -eq 'uploaded' -and $_.digest -ceq $digest
+            })
             if ($match.Count -ne 1) { throw "Uploaded asset does not match $($file.Name)" }
           }
 
