@@ -45,26 +45,27 @@ jobs:
         run: dotnet restore src/InstallScriptGenerator/InstallScriptGenerator.csproj
       - name: Build
         run: dotnet build src/InstallScriptGenerator/InstallScriptGenerator.csproj --configuration Release --no-restore
-      - name: Smoke tests
-        run: dotnet run --project tests/SmokeTests/SmokeTests.csproj --configuration Release
-        env:
-          ISG_LAUNCHER_TEMPLATE: src/InstallScriptGenerator/Assets/LauncherTemplate.exe
       - name: Publish standalone executable
         run: dotnet publish src/InstallScriptGenerator/InstallScriptGenerator.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts/InstallScriptGenerator
       - name: Package release files
         shell: pwsh
         run: |
           $null = New-Item -ItemType Directory release
-          $files = @('InstallScriptGenerator.exe', 'LauncherTemplate.exe')
-          $inputFiles = @($files | ForEach-Object { "artifacts/InstallScriptGenerator/$_" }) + @('LICENSE', 'README.md')
+          $exe = 'artifacts/InstallScriptGenerator/InstallScriptGenerator.exe'
+          $template = 'src/InstallScriptGenerator/Assets/LauncherTemplate.exe'
           $zip = 'release/InstallScriptGenerator-${{ steps.version.outputs.value }}-win-x64.zip'
-          Compress-Archive -LiteralPath $inputFiles -DestinationPath $zip
+          Compress-Archive -LiteralPath $exe,$template,LICENSE,README.md -DestinationPath $zip
           Expand-Archive -LiteralPath $zip -DestinationPath unpacked
-          foreach ($file in $files) {
-            if ((Get-FileHash "artifacts/InstallScriptGenerator/$file").Hash -ne (Get-FileHash "unpacked/$file").Hash) {
-              throw "Packaged file differs: $file"
+          foreach ($path in @($exe, $template)) {
+            $name = Split-Path $path -Leaf
+            if ((Get-FileHash $path).Hash -ne (Get-FileHash "unpacked/$name").Hash) {
+              throw "Packaged file differs: $name"
             }
           }
+      - name: Smoke test the packaged launcher
+        run: dotnet run --project tests/SmokeTests/SmokeTests.csproj --configuration Release
+        env:
+          ISG_LAUNCHER_TEMPLATE: unpacked/LauncherTemplate.exe
       - name: Verify packaged application starts
         shell: pwsh
         run: |
